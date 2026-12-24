@@ -19,6 +19,21 @@ ERR="${RED}${HEADER}${NC}"
 install_nix='yes'
 use_nix='yes'
 
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+nix_profile='/nix/var/nix/profiles/default'
+
+nix_cmd() {
+  nix --extra-experimental-features 'nix-command flakes' "$@"
+}
+
+load_nix() {
+  if [[ ! "$(command -v nix)" && -r "${nix_profile}/etc/profile.d/nix-daemon.sh" ]]; then
+    # shellcheck source=/dev/null
+    . "${nix_profile}/etc/profile.d/nix-daemon.sh"
+  fi
+  [[ "$(command -v nix)" ]]
+}
+
 POSITIONAL_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -28,6 +43,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --no-nix)
+      install_nix=''
       use_nix=''
       shift
       ;;
@@ -49,33 +65,50 @@ if [[ ! "$(command -v zsh)" ]]; then
   exit 2
 fi
 
-configdir="${XDG_HOME_CONFIG:-$HOME/.config}"
+configdir="${XDG_CONFIG_HOME:-$HOME/.config}"
 if [[ ! -d "${configdir}" ]]; then
     echo -e "${WARN}$configdir missing. Creating."
-    mkdir "${configdir}"
+    mkdir -p "${configdir}"
 fi
 
-if [[ $install_nix ]]; then
+if [[ $use_nix ]] && ! load_nix; then
+    if [[ ! $install_nix ]]; then
+        echo -e "${ERR}nix not found! Drop --skip-nix to install it, or use --no-nix."
+        exit 2
+    fi
+
     echo -e "${INFO}Installing nix..."
     sh <(curl https://nixos.org/nix/install \
         --proto '=https' --tlsv1.2 -L \
         ) --daemon
+
+    # The installer only sets up new shells
+    if ! load_nix; then
+        echo -e "${ERR}nix was installed but can't be loaded. Open a new shell and re-run."
+        exit 2
+    fi
 fi
+
+mkdir -p ~/.local
 
 echo -e "${INFO}Running stow..."
 if [[ $use_nix ]]; then
-    nix-shell -p stow --run "stow dotfiles -t ~"
+    nix_cmd shell "${repo}#bvkt-base" -c stow -d "${repo}" -t ~ dotfiles
 else
-    stow dotfiles -t ~
+    stow -d "${repo}" -t ~ dotfiles
 fi
 
-echo -e "${INFO}Installing packages via nix..."
-nix-env -iA nixpkgs.bvkt-base
+if [[ $use_nix ]]; then
+    echo -e "${INFO}Installing packages via nix..."
+    nix_cmd profile add "${repo}#bvkt-base"
+fi
 
-echo -e "${INFO}Installing tpm..."
-git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm
+if [[ ! -d ~/.tmux/plugins/tpm ]]; then
+    echo -e "${INFO}Installing tpm..."
+    git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm
+fi
 
 echo -e "${INFO}Changing default shell to $(which zsh)..."
-chsh -c "$(which zsh)"
+chsh -s "$(which zsh)"
 
 echo -e "${DONE}Done! Run ${CYAN}'exec zsh'${NC} to reload."
